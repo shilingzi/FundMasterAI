@@ -61,6 +61,12 @@ python3 -m http.server 8080 --directory frontend_new
 `fundmaster:fund-directory:v1`，有效期 24 小时。过期缓存可以先用于搜索，同时在
 后台刷新；网络失败时页面会明确显示暂时不可用，不会把任意输入伪装成真实基金。
 
+浏览器端缓存不再在各页面各自手写一份：`scripts/cache.js` 提供 TTL / storage /
+in-flight 去重，`scripts/fund-directory.js` 供顶栏搜索与 Portfolio Overview 共用
+同一套基金名录逻辑。Market Hub、News、Market Flow、Global Investment 也改用同一
+个 cache helper。若想对照「抽公共模块」和「React + TanStack Query」写法差异，见
+`examples/framework-vs-shared-cache.example.tsx`（仅作说明，不会被页面加载）。
+
 搜索支持基金代码、名称和拼音缩写，按前缀优先排序并做 250 ms 防抖。Portfolio
 Overview 只有在用户从搜索结果中选中真实基金后才允许保存持仓。Fund Rankings 和
 QDII 排行所用的请求路径如果收到上游 `NaN` / `Infinity`，会把这些非有限值作为

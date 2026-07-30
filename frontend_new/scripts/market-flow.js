@@ -2,12 +2,23 @@
   "use strict";
 
   const api = window.FundMasterAPI;
+  const cacheApi = window.FundMasterCache;
   const root = document.querySelector("[data-market-flow-page]");
-  if (!api || !root) return;
+  if (!api || !cacheApi || !root) return;
 
-  const CACHE_KEY = "fundmaster:market-flow:etf:v1";
-  const CACHE_VERSION = 1;
-  const CACHE_TTL_MS = 5 * 60 * 1000;
+  const flowCache = cacheApi.createBucket({
+    key: "fundmaster:market-flow:etf:v1",
+    storage: "session",
+    ttlMs: 5 * 60 * 1000,
+    version: 1,
+    timestampKey: "updatedAt",
+    validate(entry) {
+      return Array.isArray(entry?.items) && entry.items.length > 0
+        && Number.isFinite(Number(entry?.updatedAt));
+    },
+    warnRead: "Market Flow cache is unavailable:",
+    warnWrite: "Market Flow cache could not be updated:",
+  });
 
   function numberValue(value) {
     if (value === null || value === undefined || value === "") return null;
@@ -37,43 +48,6 @@
     if (Array.isArray(payload?.items)) return payload.items;
     if (Array.isArray(payload?.records)) return payload.records;
     return [];
-  }
-
-  function readCache() {
-    try {
-      const raw = window.sessionStorage.getItem(CACHE_KEY);
-      if (!raw) return null;
-      const cached = JSON.parse(raw);
-      if (
-        cached?.version !== CACHE_VERSION
-        || !Array.isArray(cached?.items)
-        || !cached.items.length
-        || !Number.isFinite(Number(cached?.updatedAt))
-      ) {
-        return null;
-      }
-      return cached;
-    } catch (error) {
-      console.warn("Market Flow cache is unavailable:", error.message);
-      return null;
-    }
-  }
-
-  function writeCache(items) {
-    try {
-      window.sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-        version: CACHE_VERSION,
-        items,
-        updatedAt: Date.now(),
-      }));
-    } catch (error) {
-      console.warn("Market Flow cache could not be updated:", error.message);
-    }
-  }
-
-  function cacheIsFresh(cached) {
-    const age = Date.now() - Number(cached?.updatedAt);
-    return Number.isFinite(age) && age >= 0 && age < CACHE_TTL_MS;
   }
 
   function formatCount(value) {
@@ -297,7 +271,7 @@
         throw new Error(`ETF real-time feed returned no capital-flow rows (${rows.length} raw rows received)`);
       }
       render(items, manual ? "Manually refreshed" : "Live ETF flow");
-      writeCache(items);
+      flowCache.write({ items });
     } catch (error) {
       if (cachedItems.length) {
         render(cachedItems, "Cached fallback");
@@ -314,18 +288,18 @@
   }
 
   function init() {
-    const cached = readCache();
+    const cached = flowCache.read();
     const cachedItems = cached?.items || [];
-    if (cachedItems.length) render(cachedItems, cacheIsFresh(cached) ? "Cached" : "Stale cache");
+    if (cachedItems.length) render(cachedItems, flowCache.isFresh(cached) ? "Cached" : "Stale cache");
 
     const refreshButton = document.querySelector("[data-market-flow-refresh]");
     if (refreshButton) {
       refreshButton.addEventListener("click", () => {
-        void refresh({ cachedItems: readCache()?.items || cachedItems, manual: true });
+        void refresh({ cachedItems: flowCache.read()?.items || cachedItems, manual: true });
       });
     }
 
-    if (!cacheIsFresh(cached)) {
+    if (!flowCache.isFresh(cached)) {
       void refresh({ cachedItems });
     }
   }

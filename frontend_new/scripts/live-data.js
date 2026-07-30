@@ -2,7 +2,8 @@
   "use strict";
 
   const api = window.FundMasterAPI;
-  if (!api) return;
+  const cacheApi = window.FundMasterCache;
+  if (!api || !cacheApi) return;
 
   const NEWS_LEADER_BASKET = [
     { symbol: "600036", sector: "FINANCIALS" },
@@ -12,17 +13,49 @@
     { symbol: "601857", sector: "ENERGY" },
     { symbol: "600276", sector: "HEALTHCARE" },
   ];
-  const NEWS_CACHE_KEY = "fundmaster:news-feed:v1";
-  const NEWS_CACHE_VERSION = 1;
-  const NEWS_CACHE_TTL_MS = 5 * 60 * 1000;
   const NEWS_BASKET_KEY = NEWS_LEADER_BASKET.map((leader) => `${leader.symbol}:${leader.sector}`).join("|");
-  const MACRO_CACHE_KEY = "fundmaster:macro-releases:v1";
-  const MACRO_CACHE_VERSION = 1;
-  const MACRO_CACHE_TTL_MS = 60 * 60 * 1000;
-  const MARKET_HUB_CACHE_KEY = "fundmaster:market-hub:v1";
-  const MARKET_HUB_CACHE_VERSION = 1;
   const MARKET_HUB_CACHE_TTL_MS = 5 * 60 * 1000;
   const DEFAULT_FUND_CODE = "510300";
+
+  const newsCache = cacheApi.createBucket({
+    key: "fundmaster:news-feed:v1",
+    storage: "session",
+    ttlMs: 5 * 60 * 1000,
+    version: 1,
+    timestampKey: "updatedAt",
+    validate(entry) {
+      return entry?.basketKey === NEWS_BASKET_KEY
+        && Array.isArray(entry?.items)
+        && Number.isFinite(Number(entry?.updatedAt));
+    },
+    warnRead: "News cache is unavailable:",
+    warnWrite: "News cache could not be updated:",
+  });
+
+  const macroCache = cacheApi.createBucket({
+    key: "fundmaster:macro-releases:v1",
+    storage: "session",
+    ttlMs: 60 * 60 * 1000,
+    version: 1,
+    timestampKey: "updatedAt",
+    validate(entry) {
+      return Array.isArray(entry?.observations)
+        && entry.observations.some((item) => item && item.row)
+        && Number.isFinite(Number(entry?.updatedAt));
+    },
+    warnRead: "Macro cache is unavailable:",
+    warnWrite: "Macro cache could not be updated:",
+  });
+
+  const marketHubCache = cacheApi.createBucket({
+    key: "fundmaster:market-hub:v1",
+    storage: "session",
+    ttlMs: MARKET_HUB_CACHE_TTL_MS,
+    version: 1,
+    timestampKey: "updatedAt",
+    warnRead: "Market Hub cache is unavailable:",
+    warnWrite: "Market Hub cache could not be updated:",
+  });
 
   function text(value, fallback = "--") {
     if (value === null || value === undefined || value === "") return fallback;
@@ -111,42 +144,24 @@
   }
 
   function readMarketHubCache() {
-    try {
-      const raw = window.sessionStorage.getItem(MARKET_HUB_CACHE_KEY);
-      if (!raw) return null;
-      const cached = JSON.parse(raw);
-      if (cached?.version !== MARKET_HUB_CACHE_VERSION) return null;
-
-      const major = marketHubCacheSource(cached.major);
-      const ranking = marketHubCacheSource(cached.ranking);
-      if (!major && !ranking) return null;
-      return {
-        version: MARKET_HUB_CACHE_VERSION,
-        major,
-        ranking,
-      };
-    } catch (error) {
-      console.warn("Market Hub cache is unavailable:", error.message);
-      return null;
-    }
+    const cached = marketHubCache.read();
+    if (!cached) return null;
+    const major = marketHubCacheSource(cached.major);
+    const ranking = marketHubCacheSource(cached.ranking);
+    if (!major && !ranking) return null;
+    return {
+      version: cached.version,
+      major,
+      ranking,
+    };
   }
 
   function writeMarketHubCache(patch) {
-    try {
-      const current = readMarketHubCache() || { version: MARKET_HUB_CACHE_VERSION };
-      window.sessionStorage.setItem(MARKET_HUB_CACHE_KEY, JSON.stringify({
-        ...current,
-        ...patch,
-        version: MARKET_HUB_CACHE_VERSION,
-      }));
-    } catch (error) {
-      console.warn("Market Hub cache could not be updated:", error.message);
-    }
+    marketHubCache.write(patch, { merge: true, touch: false });
   }
 
   function marketHubCacheSourceIsFresh(source) {
-    const age = Date.now() - Number(source?.updatedAt);
-    return Number.isFinite(age) && age >= 0 && age < MARKET_HUB_CACHE_TTL_MS;
+    return cacheApi.isFresh(source, MARKET_HUB_CACHE_TTL_MS, "updatedAt");
   }
 
   function renderMajorIndexCards(quotes, sourceLabel) {
@@ -445,40 +460,18 @@
   }
 
   function readNewsCache() {
-    try {
-      const raw = window.sessionStorage.getItem(NEWS_CACHE_KEY);
-      if (!raw) return null;
-      const cached = JSON.parse(raw);
-      if (
-        cached?.version !== NEWS_CACHE_VERSION
-        || cached?.basketKey !== NEWS_BASKET_KEY
-        || !Array.isArray(cached?.items)
-        || !Number.isFinite(Number(cached?.updatedAt))
-      ) {
-        return null;
-      }
-      return cached;
-    } catch (error) {
-      console.warn("News cache is unavailable:", error.message);
-      return null;
-    }
+    return newsCache.read();
   }
 
   function writeNewsCache(payload) {
-    try {
-      window.sessionStorage.setItem(NEWS_CACHE_KEY, JSON.stringify({
-        ...payload,
-        version: NEWS_CACHE_VERSION,
-        basketKey: NEWS_BASKET_KEY,
-      }));
-    } catch (error) {
-      console.warn("News cache could not be updated:", error.message);
-    }
+    newsCache.write({
+      ...payload,
+      basketKey: NEWS_BASKET_KEY,
+    }, { touch: false });
   }
 
   function newsCacheIsFresh(cached) {
-    const age = Date.now() - Number(cached?.updatedAt);
-    return Number.isFinite(age) && age >= 0 && age < NEWS_CACHE_TTL_MS;
+    return newsCache.isFresh(cached);
   }
 
   function newsKey(item) {
@@ -761,40 +754,15 @@
   }
 
   function readMacroCache() {
-    try {
-      const raw = window.sessionStorage.getItem(MACRO_CACHE_KEY);
-      if (!raw) return null;
-      const cached = JSON.parse(raw);
-      if (
-        cached?.version !== MACRO_CACHE_VERSION
-        || !Array.isArray(cached?.observations)
-        || !cached.observations.some((item) => item && item.row)
-        || !Number.isFinite(Number(cached?.updatedAt))
-      ) {
-        return null;
-      }
-      return cached;
-    } catch (error) {
-      console.warn("Macro cache is unavailable:", error.message);
-      return null;
-    }
+    return macroCache.read();
   }
 
   function writeMacroCache(observations) {
-    try {
-      window.sessionStorage.setItem(MACRO_CACHE_KEY, JSON.stringify({
-        version: MACRO_CACHE_VERSION,
-        observations,
-        updatedAt: Date.now(),
-      }));
-    } catch (error) {
-      console.warn("Macro cache could not be updated:", error.message);
-    }
+    macroCache.write({ observations });
   }
 
   function macroCacheIsFresh(cached) {
-    const age = Date.now() - Number(cached?.updatedAt);
-    return Number.isFinite(age) && age >= 0 && age < MACRO_CACHE_TTL_MS;
+    return macroCache.isFresh(cached);
   }
 
   function renderMacroCalendar(rows) {

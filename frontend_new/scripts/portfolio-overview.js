@@ -2,17 +2,19 @@
   "use strict";
 
   const api = window.FundMasterAPI;
+  const directory = window.FundMasterFundDirectory;
+  if (!directory) {
+    console.error("FundMasterFundDirectory is required before portfolio-overview.js");
+    return;
+  }
 
   // 冻结版约定：持仓只保存在浏览器 localStorage，不写 Portfolio 数据库；
   // AI 分析由用户点击 Analyze Portfolio 手动触发，避免每次增删都调用真实大模型。
+  // 基金名录缓存已抽到 fund-directory.js（与顶栏搜索共用），此处只保留持仓持久化。
   const STORAGE_KEY = "fundmaster:overview-holdings:v1";
-  const FUND_DIRECTORY_CACHE_KEY = "fundmaster:fund-directory:v1";
-  const FUND_DIRECTORY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
   const state = {
     holdings: [],
-    fundUniverse: null,
-    fundUniversePromise: null,
     selectedFund: null,
     aiRunToken: 0,
     aiRunning: false,
@@ -136,136 +138,8 @@
   }
 
   // ------------------------------------------------------------------
-  // 弹窗内的基金检索（复用后端基金名录接口）
+  // 弹窗内的基金检索（与顶栏搜索共用 fund-directory.js）
   // ------------------------------------------------------------------
-
-  function pick(record, keys) {
-    for (const key of keys) {
-      if (record && record[key] !== undefined && record[key] !== null && record[key] !== "") {
-        return String(record[key]);
-      }
-    }
-    return "";
-  }
-
-  function normalizeFund(record) {
-    return {
-      code: pick(record, ["基金代码", "fund_code", "code", "symbol"]),
-      name: pick(record, ["基金简称", "基金名称", "name", "fund_name", "short_name"]),
-      type: pick(record, ["类型", "fund_type", "type"]) || "Fund",
-      pinyinAbbr: pick(record, ["拼音缩写", "pinyin_abbr"]),
-      pinyinFull: pick(record, ["拼音全称", "pinyin_full"]),
-    };
-  }
-
-  function readFundDirectoryCache() {
-    try {
-      const raw = window.localStorage.getItem(FUND_DIRECTORY_CACHE_KEY);
-      if (!raw) return null;
-      const cached = JSON.parse(raw);
-      if (!cached || !Array.isArray(cached.rows)) return null;
-      const funds = cached.rows
-        .map((row) => ({
-          code: String(row?.[0] || ""),
-          name: String(row?.[1] || ""),
-          type: String(row?.[2] || "Fund"),
-          pinyinAbbr: String(row?.[3] || ""),
-          pinyinFull: "",
-        }))
-        .filter((item) => item.code && item.name);
-      if (!funds.length) return null;
-      const savedAt = Number(cached.savedAt);
-      const age = Date.now() - savedAt;
-      return {
-        funds,
-        fresh: Number.isFinite(savedAt) && age >= 0 && age < FUND_DIRECTORY_CACHE_TTL_MS,
-      };
-    } catch (error) {
-      try {
-        window.localStorage.removeItem(FUND_DIRECTORY_CACHE_KEY);
-      } catch (removeError) {
-        // Ignore unavailable browser storage and continue with the network.
-      }
-      return null;
-    }
-  }
-
-  function writeFundDirectoryCache(funds) {
-    try {
-      const rows = funds.map((item) => [
-        item.code,
-        item.name,
-        item.type,
-        item.pinyinAbbr,
-      ]);
-      window.localStorage.setItem(FUND_DIRECTORY_CACHE_KEY, JSON.stringify({
-        savedAt: Date.now(),
-        rows,
-      }));
-    } catch (error) {
-      // Private mode or a full quota should not make fund search unusable.
-    }
-  }
-
-  function refreshFundUniverse() {
-    if (state.fundUniversePromise) return state.fundUniversePromise;
-    if (!api?.market?.getFundNameList) {
-      return Promise.reject(new Error("Fund search API is unavailable"));
-    }
-
-    state.fundUniversePromise = api.market.getFundNameList()
-      .then((rows) => {
-        if (!Array.isArray(rows) || !rows.length) {
-          throw new Error("Fund directory returned no records");
-        }
-        const funds = rows.map(normalizeFund).filter((item) => item.code && item.name);
-        if (!funds.length) {
-          throw new Error("Fund directory contained no usable records");
-        }
-        state.fundUniverse = funds;
-        writeFundDirectoryCache(funds);
-        return funds;
-      })
-      .finally(() => {
-        state.fundUniversePromise = null;
-      });
-    return state.fundUniversePromise;
-  }
-
-  async function getFundUniverse() {
-    if (Array.isArray(state.fundUniverse)) return state.fundUniverse;
-    const cached = readFundDirectoryCache();
-    if (cached) {
-      state.fundUniverse = cached.funds;
-      if (!cached.fresh) {
-        refreshFundUniverse().catch((error) => {
-          console.error("Fund directory background refresh failed; using cached data:", error);
-        });
-      }
-      return state.fundUniverse;
-    }
-    return refreshFundUniverse();
-  }
-
-  function fundSearchRank(item, query) {
-    const code = String(item.code || "").toLowerCase();
-    const name = String(item.name || "").toLowerCase();
-    const pinyinAbbr = String(item.pinyinAbbr || "").toLowerCase();
-    const pinyinFull = String(item.pinyinFull || "").toLowerCase();
-    if (code.startsWith(query)) return 0;
-    if (name.startsWith(query)) return 1;
-    if (pinyinAbbr.startsWith(query) || pinyinFull.startsWith(query)) return 2;
-    if ([code, name, pinyinAbbr, pinyinFull].some((value) => value.includes(query))) return 3;
-    return Number.POSITIVE_INFINITY;
-  }
-
-  function findFundMatches(universe, query) {
-    return universe
-      .map((item, index) => ({ item, index, rank: fundSearchRank(item, query) }))
-      .filter((entry) => Number.isFinite(entry.rank))
-      .sort((left, right) => left.rank - right.rank || left.index - right.index)
-      .map((entry) => entry.item);
-  }
 
   function renderFundMessage(message) {
     const container = byId("holding-fund-results");
@@ -330,15 +204,14 @@
         renderFundResults([], "");
         return;
       }
-      if (!Array.isArray(state.fundUniverse)) {
+      if (!directory.hasMemory()) {
         renderFundMessage("Loading fund directory…");
       }
       searchTimer = window.setTimeout(async () => {
         try {
-          const universe = await getFundUniverse();
+          const universe = await directory.getUniverse();
           if (activeQuery !== query) return;
-          const q = query.toLowerCase();
-          const matches = findFundMatches(universe, q);
+          const matches = directory.findMatches(universe, query);
           renderFundResults(matches, query);
         } catch (error) {
           if (activeQuery !== query) return;
@@ -508,7 +381,7 @@
       renderFundResults([], "");
       showStatus("");
       input.focus();
-      getFundUniverse().catch((error) => {
+      directory.getUniverse().catch((error) => {
         console.error("Fund directory preload failed:", error);
       });
     };

@@ -3,8 +3,6 @@
 
   const PAGE_SIZE = 5;
   const MATRIX_SIZE = 36;
-  const CACHE_KEY = "fundmaster:global-investment:v1";
-  const CACHE_VERSION = 1;
   const CACHE_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
   const FX_PAIRS = [
     { from: "USD", to: "CNY", valueId: "fx-usdcny-val", hintId: "fx-usdcny-hint" },
@@ -13,6 +11,20 @@
     { from: "JPY", to: "CNY", valueId: "fx-jpycny-val", hintId: "fx-jpycny-hint" },
   ];
   const api = window.FundMasterAPI;
+  const cacheApi = window.FundMasterCache;
+  if (!cacheApi) {
+    console.error("FundMasterCache is required before global-index-ranking.js");
+    return;
+  }
+  const globalCache = cacheApi.createBucket({
+    key: "fundmaster:global-investment:v1",
+    storage: "local",
+    ttlMs: CACHE_STALE_AFTER_MS,
+    version: 1,
+    timestampKey: "updatedAt",
+    warnRead: "Global dashboard cache is unavailable:",
+    warnWrite: "Global dashboard cache could not be updated:",
+  });
   const state = {
     funds: [],
     matrixPeriod: "DAY",
@@ -20,24 +32,12 @@
   };
 
   function readCache() {
-    try {
-      const raw = window.localStorage.getItem(CACHE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && parsed.version === CACHE_VERSION ? parsed : null;
-    } catch (error) {
-      console.warn("Global dashboard cache is unavailable:", error.message);
-      return null;
-    }
+    return globalCache.read();
   }
 
   function writeCache(patch) {
-    try {
-      const current = readCache() || { version: CACHE_VERSION };
-      window.localStorage.setItem(CACHE_KEY, JSON.stringify({ ...current, ...patch, version: CACHE_VERSION }));
-    } catch (error) {
-      console.warn("Global dashboard cache could not be updated:", error.message);
-    }
+    // Composite dashboard cache: preserve sibling sections when patching one.
+    globalCache.write(patch, { merge: true, touch: false });
   }
 
   function cacheMode(updatedAt) {

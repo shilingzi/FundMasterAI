@@ -63,6 +63,13 @@ cached in `localStorage` under `fundmaster:fund-directory:v1` for 24 hours.
 Expired cache may be shown while a background refresh runs. Network failure is
 reported explicitly; arbitrary input is not presented as a verified fund.
 
+Browser caching is no longer copy-pasted per page: `scripts/cache.js` owns TTL /
+storage / in-flight dedupe, and `scripts/fund-directory.js` is shared by the
+header search and Portfolio Overview. Market Hub, News, Market Flow, and Global
+Investment use the same helper. For a side-by-side of shared vanilla modules vs
+React + TanStack Query, see `examples/framework-vs-shared-cache.example.tsx`
+(documentation only; not loaded by any page).
+
 Portfolio Overview only saves a holding after the user selects a real search
 result. Its AI action calls `/api/ai/portfolio/analyze` with the selected fund
 codes and weights.
