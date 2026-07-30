@@ -227,7 +227,7 @@ def page_fund_deep_dive():
         "fund-deep-dive.html",
         "Search funds...",
         body,
-        extra_scripts=["scripts/api.js", "scripts/live-data.js"],
+        extra_scripts=["scripts/api.js", "scripts/cache.js", "scripts/live-data.js"],
     )
     (ROOT / "fund-deep-dive.html").write_text(html, encoding="utf-8")
 
@@ -290,7 +290,7 @@ def page_market_hub():
         "market-hub.html",
         "Search funds...",
         body,
-        extra_scripts=["scripts/api.js", "scripts/live-data.js"],
+        extra_scripts=["scripts/api.js", "scripts/cache.js", "scripts/live-data.js"],
     )
     (ROOT / "market-hub.html").write_text(html, encoding="utf-8")
 

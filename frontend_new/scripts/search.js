@@ -1,141 +1,14 @@
 (function (window, document) {
   "use strict";
 
-  const api = window.FundMasterAPI;
-  const FUND_DIRECTORY_CACHE_KEY = "fundmaster:fund-directory:v1";
-  const FUND_DIRECTORY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-  let remoteFunds = null;
-  let remoteFundsPromise = null;
-
-  function normalize(value) {
-    return String(value || "").trim().toLowerCase();
+  const directory = window.FundMasterFundDirectory;
+  if (!directory) {
+    console.error("FundMasterFundDirectory is required before search.js");
+    return;
   }
 
-  function pick(record, keys, fallback = "") {
-    for (const key of keys) {
-      if (record && record[key] !== undefined && record[key] !== null && record[key] !== "") {
-        return String(record[key]);
-      }
-    }
-    return fallback;
-  }
-
-  function normalizeFund(record) {
-    return {
-      code: pick(record, ["基金代码", "fund_code", "code", "symbol"]),
-      name: pick(record, ["基金简称", "基金名称", "name", "fund_name", "short_name"]),
-      type: pick(record, ["类型", "fund_type", "type"], "Fund"),
-      pinyinAbbr: pick(record, ["拼音缩写", "pinyin_abbr"]),
-      pinyinFull: pick(record, ["拼音全称", "pinyin_full"]),
-    };
-  }
-
-  function readFundDirectoryCache() {
-    try {
-      const raw = window.localStorage.getItem(FUND_DIRECTORY_CACHE_KEY);
-      if (!raw) return null;
-      const cached = JSON.parse(raw);
-      if (!cached || !Array.isArray(cached.rows)) return null;
-      const funds = cached.rows
-        .map((row) => ({
-          code: String(row?.[0] || ""),
-          name: String(row?.[1] || ""),
-          type: String(row?.[2] || "Fund"),
-          pinyinAbbr: String(row?.[3] || ""),
-          pinyinFull: "",
-        }))
-        .filter((item) => item.code && item.name);
-      if (!funds.length) return null;
-      const savedAt = Number(cached.savedAt);
-      const age = Date.now() - savedAt;
-      return {
-        funds,
-        fresh: Number.isFinite(savedAt) && age >= 0 && age < FUND_DIRECTORY_CACHE_TTL_MS,
-      };
-    } catch (error) {
-      try {
-        window.localStorage.removeItem(FUND_DIRECTORY_CACHE_KEY);
-      } catch (removeError) {
-        // Ignore unavailable browser storage and continue with the network.
-      }
-      return null;
-    }
-  }
-
-  function writeFundDirectoryCache(funds) {
-    try {
-      const rows = funds.map((item) => [
-        item.code,
-        item.name,
-        item.type,
-        item.pinyinAbbr,
-      ]);
-      window.localStorage.setItem(FUND_DIRECTORY_CACHE_KEY, JSON.stringify({
-        savedAt: Date.now(),
-        rows,
-      }));
-    } catch (error) {
-      // Private mode or a full quota should not make fund search unusable.
-    }
-  }
-
-  function refreshFundUniverse() {
-    if (remoteFundsPromise) return remoteFundsPromise;
-    if (!api?.market?.getFundNameList) {
-      return Promise.reject(new Error("Fund search API is unavailable"));
-    }
-    remoteFundsPromise = api.market.getFundNameList()
-      .then((rows) => {
-        if (!Array.isArray(rows) || !rows.length) {
-          throw new Error("Fund directory returned no records");
-        }
-        const funds = rows.map(normalizeFund).filter((item) => item.code && item.name);
-        if (!funds.length) {
-          throw new Error("Fund directory contained no usable records");
-        }
-        remoteFunds = funds;
-        writeFundDirectoryCache(funds);
-        return funds;
-      })
-      .finally(() => {
-        remoteFundsPromise = null;
-      });
-    return remoteFundsPromise;
-  }
-
-  async function getFundUniverse() {
-    if (Array.isArray(remoteFunds)) return remoteFunds;
-    const cached = readFundDirectoryCache();
-    if (cached) {
-      remoteFunds = cached.funds;
-      if (!cached.fresh) {
-        refreshFundUniverse().catch((error) => {
-          console.error("Fund directory background refresh failed; using cached data:", error);
-        });
-      }
-      return remoteFunds;
-    }
-    return refreshFundUniverse();
-  }
-
-  function fundSearchRank(item, query) {
-    const code = normalize(item.code);
-    const name = normalize(item.name);
-    const pinyinAbbr = normalize(item.pinyinAbbr);
-    const pinyinFull = normalize(item.pinyinFull);
-    if (code.startsWith(query)) return 0;
-    if (name.startsWith(query)) return 1;
-    if (pinyinAbbr.startsWith(query) || pinyinFull.startsWith(query)) return 2;
-    if ([code, name, pinyinAbbr, pinyinFull].some((value) => value.includes(query))) return 3;
-    return Number.POSITIVE_INFINITY;
-  }
-
-  function findFundMatches(universe, query) {
-    return universe
-      .map((item, index) => ({ item, index, rank: fundSearchRank(item, query) }))
-      .filter((entry) => Number.isFinite(entry.rank))
-      .sort((left, right) => left.rank - right.rank || left.index - right.index)
-      .map((entry) => entry.item);
+  function escapeHtml(value) {
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
   function buildResultUrl(item) {
@@ -179,10 +52,6 @@
     container.innerHTML = `<div class="search-results__empty">${escapeHtml(message)}</div>`;
   }
 
-  function escapeHtml(value) {
-    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  }
-
   function attachSearch(input) {
     const field = input.closest(".search-field") || input.parentElement;
     if (!field || field.dataset.searchReady === "true") return;
@@ -206,14 +75,14 @@
         renderResults(results, [], "");
         return;
       }
-      if (!Array.isArray(remoteFunds)) {
+      if (!directory.hasMemory()) {
         renderMessage(results, "Loading fund directory…");
       }
       searchTimer = window.setTimeout(async () => {
         try {
-          const universe = await getFundUniverse();
+          const universe = await directory.getUniverse();
           if (activeQuery !== query) return;
-          const matches = findFundMatches(universe, normalize(query));
+          const matches = directory.findMatches(universe, query);
           renderResults(results, matches, query);
         } catch (error) {
           if (activeQuery !== query) return;
